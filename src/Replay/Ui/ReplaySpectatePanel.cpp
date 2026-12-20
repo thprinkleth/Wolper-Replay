@@ -16,6 +16,7 @@
 #include "src/Replay/Streaming/ReplayStreamCatalog.h"
 #include "src/Replay/Ui/ReplayUiTheme.h"
 #include "src/Settings/Settings.h"
+#include "src/State/StreamerMode.h"
 
 namespace ReplaySpectatePanel {
     namespace {
@@ -493,7 +494,8 @@ namespace ReplaySpectatePanel {
             const float nameX = origin.x + stateWidth + 12.0f;
             const float nameRight = time.empty() ? origin.x + textAreaWidth : timeX - 12.0f;
             const std::string displayName = match.passwordRequired && !match.unlocked ? match.name + " #" + std::to_string(match.id) : match.name;
-            const std::string publisher = match.publisherName.empty() ? "Publisher unknown" : "by " + match.publisherName;
+            const std::string publisherName = StreamerMode::PlayerName(match.publisherName);
+            const std::string publisher = publisherName.empty() ? "Publisher unknown" : "by " + publisherName;
             const float publisherWidth = (std::min)(ImGui::CalcTextSize(publisher.c_str()).x, (std::max)(1.0f, nameRight - nameX) * 0.42f);
             const float publisherX = nameRight - publisherWidth;
             const float titleRight = (std::max)(nameX, publisherX - kRowGap);
@@ -512,7 +514,7 @@ namespace ReplaySpectatePanel {
                 UiWidgets::BeginTooltip();
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
                 ImGui::TextUnformatted(displayName.c_str());
-                ImGui::Text("Publisher: %s", match.publisherName.empty() ? "Unknown" : match.publisherName.c_str());
+                ImGui::Text("Publisher: %s", publisherName.empty() ? "Unknown" : publisherName.c_str());
                 ImGui::Text("Delay: %d seconds", match.delaySeconds);
                 ImGui::PopTextWrapPos();
                 UiWidgets::EndTooltip();

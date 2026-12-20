@@ -21,6 +21,7 @@
 #include "src/Replay/Runtime/ReplaySoundCheck.h"
 #include "src/Replay/Ui/ReplaySpectatorKeys.h"
 #include "src/Replay/Ui/ReplayUiTheme.h"
+#include "src/State/StreamerMode.h"
 
 namespace ReplayPlaybackPanel {
     namespace {
@@ -73,7 +74,7 @@ namespace ReplayPlaybackPanel {
         std::string SeatLabel(const int row, const ReplayRuntime::SpectatorTarget& target) {
             std::string label = std::to_string(row + 1);
             label += "  ";
-            label += target.name.empty() ? "Player" : target.name;
+            label += target.name.empty() ? "Player" : StreamerMode::PlayerName(target.name);
             if (!target.champion.empty()) {
                 label += "  -  ";
                 label += target.champion;
@@ -114,7 +115,7 @@ namespace ReplayPlaybackPanel {
             const float textX = portrait.x + kPortraitSize + 5.0f;
             const float lineHeight = ImGui::GetTextLineHeight();
             const float textY = minimum.y + (kPortraitSeatHeight - lineHeight) * 0.5f;
-            const std::string player = std::to_string(row + 1) + "  " + (target.name.empty() ? "Player" : target.name);
+            const std::string player = std::to_string(row + 1) + "  " + (target.name.empty() ? "Player" : StreamerMode::PlayerName(target.name));
 
             ImVec4 nameColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
             nameColor.w *= alpha;
