@@ -185,11 +185,13 @@ namespace ReplayPlaybackPanel {
 
             const int teamId = ColumnTeamId(snapshot, column);
             const ImVec4 headerColor = ImGui::ColorConvertU32ToFloat4(ReplayUiTheme::TeamColor(column));
+            ImGui::PushFont(OverlayMenuTheme::StrongFont());
             if (teamId >= 0) {
-                ImGui::TextColored(headerColor, "TEAM %d", teamId);
+                ImGui::TextColored(headerColor, "Team %d", teamId);
             } else {
                 ImGui::TextColored(headerColor, "%s", column == 0 ? "Team A" : "Team B");
             }
+            ImGui::PopFont();
             ImGui::Separator();
 
             for (int row = 0; row < rows; ++row) {
@@ -637,28 +639,25 @@ namespace ReplayPlaybackPanel {
 
         const ImGuiViewport* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.90f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
-        ImGui::SetNextWindowBgAlpha(0.95f);
         ImGui::SetNextWindowSizeConstraints(ImVec2(kQuickControlsWidth, 0.0f), ImVec2(kQuickControlsWidth, FLT_MAX));
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 7.0f));
+        UiWidgets::PushHudStyle("WolperReplayQuickControls", 0.95f, ImVec2(10.0f, 8.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 5.0f));
         constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-        if (!ImGui::Begin("Replay player menu###WolperReplayQuickControls", nullptr, flags)) {
-            ImGui::End();
-            ImGui::PopStyleVar(2);
-            return;
+        if (ImGui::Begin("Replay player menu###WolperReplayQuickControls", nullptr, flags)) {
+            ReplayUiTheme::StatusDot(snapshot.stage, 4.0f);
+            ImGui::PushFont(OverlayMenuTheme::StrongFont());
+            ImGui::TextColored(ReplayUiTheme::StageColor(snapshot.stage), "%s", ReplayUiTheme::StageLabel(snapshot.stage));
+            ImGui::PopFont();
+            if (!snapshot.playbackControlsReady) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(OverlayMenuTheme::Palette::TextMuted), "%s", ReplayUiTheme::StageDetail(snapshot.stage, snapshot.loadPhase));
+            }
+
+            RenderQuickBody(snapshot, rows);
         }
-
-        ReplayUiTheme::StatusDot(snapshot.stage, 4.0f);
-        ImGui::TextColored(ReplayUiTheme::StageColor(snapshot.stage), "%s", ReplayUiTheme::StageLabel(snapshot.stage));
-        if (!snapshot.playbackControlsReady) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", ReplayUiTheme::StageDetail(snapshot.stage, snapshot.loadPhase));
-        }
-
-        RenderQuickBody(snapshot, rows);
-
         ImGui::End();
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar();
+        UiWidgets::PopHudStyle();
     }
 } // namespace ReplayPlaybackPanel

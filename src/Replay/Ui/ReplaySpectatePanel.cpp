@@ -514,8 +514,9 @@ namespace ReplaySpectatePanel {
                 UiWidgets::BeginTooltip();
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
                 ImGui::TextUnformatted(displayName.c_str());
-                ImGui::Text("Publisher: %s", publisherName.empty() ? "Unknown" : publisherName.c_str());
-                ImGui::Text("Delay: %d seconds", match.delaySeconds);
+                const ImVec4 muted = ImGui::ColorConvertU32ToFloat4(Palette::TextMuted);
+                ImGui::TextColored(muted, "Publisher: %s", publisherName.empty() ? "Unknown" : publisherName.c_str());
+                ImGui::TextColored(muted, "Delay: %d seconds", match.delaySeconds);
                 ImGui::PopTextWrapPos();
                 UiWidgets::EndTooltip();
             }
@@ -527,9 +528,9 @@ namespace ReplaySpectatePanel {
             ImGui::EndDisabled();
             if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
                 if (state == MatchState::Starting)
-                    ImGui::SetTooltip("Available after the stream's %d-second delay.", match.delaySeconds);
+                    UiWidgets::Tooltip(("Available after the stream's " + std::to_string(match.delaySeconds) + "-second delay.").c_str());
                 else
-                    ImGui::SetTooltip("Available in the lobby while nothing is recording or playing.");
+                    UiWidgets::Tooltip("Available in the lobby while nothing is recording or playing.");
             }
         }
     } // namespace
