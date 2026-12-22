@@ -2,18 +2,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <windows.h>
 
-#include "ext/imgui/imgui.h"
 #include "src/Overlay/OverlayMenuTheme.h"
-#include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
 #include "src/Replay/Streaming/ReplayConnection.h"
 #include "src/Replay/Streaming/ReplayPublisher.h"
 #include "src/Replay/Streaming/ReplayRelay.h"
 #include "src/Replay/Streaming/ReplayStreamCatalog.h"
+#include "src/Replay/Ui/ReplayRecorderPanel.h"
+#include "src/Replay/Ui/ReplayTitle.h"
 #include "src/Replay/Ui/ReplayUiTheme.h"
 #include "src/Settings/Settings.h"
 #include "src/State/StreamerMode.h"
@@ -21,10 +22,13 @@
 namespace ReplaySpectatePanel {
     namespace {
         namespace Palette = OverlayMenuTheme::Palette;
+        namespace Theme = ReplayUiTheme;
         using UiWidgets::Tone;
         using Role = ReplayRelay::Role;
 
-        constexpr float kRowGap = 4.0f;
+        constexpr const char* kUpdatingPassword = "Updating stream password...";
+        constexpr const char* kServerHint = "Server address, e.g. example.com";
+        constexpr float kForgetHoldSeconds = 0.6f;
 
         // Publisher setup asks for the server, then the key.
         enum class SetupStep {
@@ -53,70 +57,34 @@ namespace ReplaySpectatePanel {
         bool g_unlockSubmitted = false;
         std::string g_unlockError;
 
-        // Shortens text to fit, ending in "..."; keeps UTF-8 sequences whole.
-        std::string Ellipsized(const std::string& text, const float maxWidth) {
-            const auto width = [](const std::string& value) { return ImGui::CalcTextSize(value.c_str()).x; };
-            if (width(text) <= maxWidth) return text;
-            std::string clipped = text;
-            while (!clipped.empty()) {
-                while (!clipped.empty() && (static_cast<unsigned char>(clipped.back()) & 0xC0) == 0x80)
-                    clipped.pop_back();
-                if (!clipped.empty()) clipped.pop_back();
-                while (!clipped.empty() && clipped.back() == ' ')
-                    clipped.pop_back();
-                if (width(clipped + "...") <= maxWidth) break;
-            }
-            return clipped + "...";
-        }
-
-        void DrawStatusDot(const ImVec2 center, const ImU32 color, const bool pulse) {
-            const float alpha = ImGui::GetStyle().Alpha;
-            const float dotAlpha = pulse ? alpha * (0.4f + 0.6f * (0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 3.0f))) : alpha;
-            ImGui::GetWindowDrawList()->AddCircleFilled(center, 4.0f, UiColor::ScaleAlpha(color, dotAlpha), 16);
-        }
-
-        // One line of text that never wraps; the full text is a tooltip.
-        void SingleLine(const std::string& text, const ImU32 color, const float indent, const float maxWidth) {
-            const float height = ImGui::GetFrameHeight();
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const std::string shown = Ellipsized(text, (std::max)(1.0f, maxWidth - indent));
-            const ImVec2 textPosition(origin.x + indent, origin.y + (height - ImGui::GetTextLineHeight()) * 0.5f);
-            ImGui::GetWindowDrawList()->AddText(textPosition, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), shown.c_str());
-            ImGui::Dummy(ImVec2(maxWidth, height));
-            if (shown != text && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) UiWidgets::Tooltip(text.c_str());
-        }
-
-        // Tone dot plus one line of text.
-        void StatusText(const Tone tone, const std::string& text, const float maxWidth, const bool pulse = false) {
-            const ImU32 color = UiWidgets::ToneColor(tone);
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            DrawStatusDot(ImVec2(origin.x + 6.0f, origin.y + ImGui::GetFrameHeight() * 0.5f), color, pulse);
-            SingleLine(text, tone == Tone::Neutral ? Palette::Text : color, 18.0f, maxWidth);
-        }
-
-        struct RowStatus {
+        struct StreamState {
             Tone tone = Tone::Neutral;
             std::string text;
+            std::string detail;
             bool pulse = false;
         };
 
-        bool ConnectionIsCurrent(const ReplayStreamCatalog::Catalog& catalog, const ReplayRelay::Config& config) {
-            return catalog.relay == config && (catalog.updatedAt || !catalog.error.empty());
+        std::string WithoutScheme(const std::string& server) {
+            const std::size_t scheme = server.find("://");
+            return scheme == std::string::npos ? server : server.substr(scheme + 3);
         }
 
         // Quiet unless an upload is running or something went wrong.
-        RowStatus StreamStatus(const ReplayRuntime::Snapshot& snapshot) {
+        StreamState PublishingState(const ReplayRuntime::Snapshot& snapshot) {
             const std::string status = ReplayPublisher::Status();
             if (ReplayPublisher::Active()) {
-                if (status.rfind("Password change failed:", 0) == 0) return {Tone::Warning, status};
-                if (status == "Stream password updated." || status == "Stream password removed.") return {Tone::Success, status};
-                return {Tone::Info, status == "Updating stream password..." ? status : "Streaming your match with a " + std::to_string(ReplayPublisher::DelaySeconds()) + "-second delay", true};
+                if (status.rfind("Password change failed:", 0) == 0) return {Tone::Warning, "Password not changed", status.substr(status.find(':') + 2)};
+                const std::string delay = std::to_string(ReplayPublisher::DelaySeconds()) + " seconds behind the match";
+                if (status == "Stream password updated." || status == "Stream password removed.") return {Tone::Success, status.substr(0, status.size() - 1), delay};
+                if (status == kUpdatingPassword) return {Tone::Info, "Updating the password", delay, true};
+                return {Tone::Info, "Streaming your match", delay, true};
             }
-            if (status.rfind("Publishing failed", 0) == 0) return {Tone::Danger, status};
-            if (snapshot.mode == ReplayRuntime::Mode::Recording && !snapshot.recordingShared && !snapshot.recordingShareMessage.empty()) {
-                return {Tone::Warning, snapshot.recordingShareMessage};
+            if (status.rfind("Publishing failed", 0) == 0) {
+                const std::size_t reason = status.find(": ");
+                return {Tone::Danger, "Streaming failed", reason == std::string::npos ? status : status.substr(reason + 2)};
             }
-            return {Tone::Success, "Connected"};
+            if (snapshot.mode == ReplayRuntime::Mode::Recording && !snapshot.recordingShared && !snapshot.recordingShareMessage.empty()) return {Tone::Warning, "This match is only recorded", snapshot.recordingShareMessage};
+            return {Tone::Success, "Connected", WithoutScheme(ReplayConnection::Server())};
         }
 
         SetupStep CurrentStep() {
@@ -124,17 +92,6 @@ namespace ReplaySpectatePanel {
             if (g_changingServer || ReplayConnection::Server().empty()) return SetupStep::Server;
             if (ReplayConnection::HasSavedKey()) return SetupStep::SavedKey;
             return SetupStep::Key;
-        }
-
-        const char* StepLabel(const SetupStep step) {
-            switch (step) {
-                case SetupStep::Server:
-                    return "Server";
-                case SetupStep::Key:
-                    return "Key";
-                default:
-                    return "Stream";
-            }
         }
 
         // Saves the outcome of a server or key check once it finishes.
@@ -176,115 +133,122 @@ namespace ReplaySpectatePanel {
             if (textX >= maximum.x - padding.x) return;
             ImDrawList* draw = ImGui::GetWindowDrawList();
             draw->PushClipRect(minimum, ImVec2(maximum.x - padding.x, maximum.y), true);
-            draw->AddText(ImVec2(textX, minimum.y + padding.y), UiColor::ScaleAlpha(Palette::TextFaint, ImGui::GetStyle().Alpha), completed.c_str() + at + typed.size());
+            draw->AddText(ImVec2(textX, minimum.y + padding.y), Theme::Faded(Palette::TextFaint), completed.c_str() + at + typed.size());
             draw->PopClipRect();
         }
 
-        void TakeSetupFocus() {
-            if (!g_setupFocus) return;
+        void TakeFocus(bool& wanted) {
+            if (!wanted) return;
             ImGui::SetKeyboardFocusHere();
-            g_setupFocus = false;
+            wanted = false;
         }
 
-        // Label | field, saved key, or status | one action. The label and
-        // action columns have fixed widths so every step lines up.
-        void RenderPublisherRow(const RowStatus& status, const bool locked) {
-            FinishCheck();
-            const bool checking = ReplayConnection::Check().pending;
-            const SetupStep step = CurrentStep();
+        struct FieldResult {
+            bool confirmed = false;
+            bool canceled = false;
+        };
+
+        // A field `width` wide with the button that takes what was typed, and
+        // a way back where there is one.
+        FieldResult ServerField(const char* id, char* buffer, const std::size_t size, const char* action, const bool canCancel, const float width) {
             const float gap = ImGui::GetStyle().ItemSpacing.x;
-            const float iconWidth = ImGui::GetFrameHeight();
-            const float labelWidth = (std::max)({ImGui::CalcTextSize("Server").x, ImGui::CalcTextSize("Key").x, ImGui::CalcTextSize("Stream").x}) + 12.0f;
-            const float actionWidth = (std::max)({UiWidgets::ButtonWidth("Next"), UiWidgets::ButtonWidth("Connect"), UiWidgets::ButtonWidth("Disconnect")});
-            const float rowStart = ImGui::GetCursorPosX();
-
-            ImGui::PushID("Publisher");
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(StepLabel(step));
+            const float actionWidth = UiWidgets::ButtonWidth(action);
+            const float cancelWidth = canCancel ? ImGui::GetFrameHeight() + gap : 0.0f;
+            FieldResult result;
+            result.confirmed = UiWidgets::TextField(id, kServerHint, buffer, size, ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_EnterReturnsTrue, (std::max)(1.0f, width - actionWidth - gap - cancelWidth));
+            DrawServerCompletion(buffer);
             ImGui::SameLine();
-            ImGui::SetCursorPosX(rowStart + labelWidth);
-            const float mainWidth = (std::max)(1.0f, ImGui::GetContentRegionAvail().x - actionWidth - gap);
-
-            switch (step) {
-                case SetupStep::Connected:
-                    StatusText(status.tone, status.text, mainWidth, status.pulse);
-                    ImGui::SameLine();
-                    ImGui::BeginDisabled(locked);
-                    if (UiWidgets::Button("Disconnect", ImVec2(actionWidth, 0.0f))) {
-                        ReplayConnection::Disconnect();
-                        SaveSettings();
-                    }
-                    ImGui::EndDisabled();
-                    break;
-                case SetupStep::SavedKey:
-                    StatusText(Tone::Neutral, "Key saved", (std::max)(1.0f, mainWidth - iconWidth - gap));
-                    ImGui::SameLine();
-                    if (UiWidgets::IconButton("Forget", UiWidgets::Icon::Delete, "Forget key")) {
-                        ReplayConnection::Forget();
-                        g_setupError.clear();
-                        g_setupFocus = true;
-                        SaveSettings();
-                    }
-                    ImGui::SameLine();
-                    ImGui::BeginDisabled(checking);
-                    if (UiWidgets::Button("Connect", ImVec2(actionWidth, 0.0f))) {
-                        ReplayConnection::Connect({});
-                        StartCheck();
-                    }
-                    ImGui::EndDisabled();
-                    break;
-                case SetupStep::Server: {
-                    const bool canCancel = !ReplayConnection::Server().empty();
-                    ImGui::BeginDisabled(checking);
-                    TakeSetupFocus();
-                    const float fieldWidth = (std::max)(1.0f, mainWidth - (canCancel ? iconWidth + gap : 0.0f));
-                    const bool entered = UiWidgets::TextField("##Server", "Server address, e.g. example.com", g_server, sizeof(g_server), ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_EnterReturnsTrue, fieldWidth);
-                    DrawServerCompletion(g_server);
-                    if (canCancel) {
-                        ImGui::SameLine();
-                        if (UiWidgets::IconButton("KeepServer", UiWidgets::Icon::Close, "Keep the current server")) {
-                            g_changingServer = false;
-                            g_setupError.clear();
-                        }
-                    }
-                    ImGui::SameLine();
-                    if (UiWidgets::Button("Next", ImVec2(actionWidth, 0.0f)) || entered) {
-                        ReplayConnection::ChooseServer(g_server);
-                        StartCheck();
-                    }
-                    ImGui::EndDisabled();
-                    break;
-                }
-                case SetupStep::Key: {
-                    ImGui::BeginDisabled(checking);
-                    TakeSetupFocus();
-                    const bool entered = UiWidgets::TextField("##Key", "Publisher key", g_key, sizeof(g_key), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue, (std::max)(1.0f, mainWidth - iconWidth - gap));
-                    ImGui::SameLine();
-                    const std::string changeServer = "Change server (" + ReplayConnection::Server() + ")";
-                    if (UiWidgets::IconButton("ChangeServer", UiWidgets::Icon::Edit, changeServer.c_str())) {
-                        g_changingServer = true;
-                        g_setupError.clear();
-                        g_setupFocus = true;
-                    }
-                    ImGui::SameLine();
-                    if (UiWidgets::Button("Connect", ImVec2(actionWidth, 0.0f)) || entered) {
-                        ReplayConnection::Connect(g_key);
-                        StartCheck();
-                    }
-                    ImGui::EndDisabled();
-                    break;
-                }
+            result.confirmed = UiWidgets::Button(action, ImVec2(actionWidth, 0.0f)) || result.confirmed;
+            if (canCancel) {
+                ImGui::SameLine();
+                result.canceled = UiWidgets::IconButton("KeepServer", UiWidgets::Icon::Close, "Keep the current server");
             }
+            return result;
+        }
 
-            const float statusWidth = (std::max)(1.0f, ImGui::GetContentRegionAvail().x - labelWidth);
-            if (checking) {
-                ImGui::SetCursorPosX(rowStart + labelWidth);
-                StatusText(Tone::Info, step == SetupStep::Server ? "Checking server..." : "Connecting...", statusWidth, true);
-            } else if (!g_setupError.empty() && step != SetupStep::Connected) {
-                ImGui::SetCursorPosX(rowStart + labelWidth);
-                StatusText(Tone::Danger, g_setupError, statusWidth);
+        // The last check's progress or error, under what started it.
+        void CheckStatus(const bool pending, const char* working, const std::string& error) {
+            if (pending)
+                Theme::Status(Tone::Info, working, nullptr, true);
+            else if (!error.empty())
+                Theme::Status(Tone::Danger, error.c_str());
+        }
+
+        void RenderServerStep() {
+            const FieldResult field = ServerField("##Server", g_server, sizeof(g_server), "Next", !ReplayConnection::Server().empty(), ImGui::GetContentRegionAvail().x);
+            if (field.confirmed) {
+                ReplayConnection::ChooseServer(g_server);
+                StartCheck();
             }
-            ImGui::PopID();
+            if (field.canceled) {
+                g_changingServer = false;
+                g_setupError.clear();
+            }
+        }
+
+        void RenderKeyStep() {
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float connectWidth = UiWidgets::ButtonWidth("Connect");
+            const bool entered = UiWidgets::TextField("##Key", "Publisher key", g_key, sizeof(g_key), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue, (std::max)(1.0f, ImGui::GetContentRegionAvail().x - connectWidth - ImGui::GetFrameHeight() - gap * 2.0f));
+            ImGui::SameLine();
+            if (UiWidgets::Button("Connect", ImVec2(connectWidth, 0.0f)) || entered) {
+                ReplayConnection::Connect(g_key);
+                StartCheck();
+            }
+            ImGui::SameLine();
+            const std::string changeServer = "Change the server (" + ReplayConnection::Server() + ")";
+            if (UiWidgets::IconButton("ChangeServer", UiWidgets::Icon::Edit, changeServer.c_str())) {
+                g_changingServer = true;
+                g_setupError.clear();
+                g_setupFocus = true;
+            }
+        }
+
+        // The state on the left, leaving the cursor where buttons that wide end
+        // the line.
+        void StateBeside(const StreamState& state, const float buttonsWidth) {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            UiWidgets::BeginRegion(origin, (std::max)(1.0f, width - buttonsWidth - ImGui::GetStyle().ItemSpacing.x));
+            Theme::State(state.tone, state.text.c_str(), state.detail.c_str(), state.pulse);
+            UiWidgets::EndRegion();
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + width - buttonsWidth, origin.y + std::floor((Theme::StateHeight() - ImGui::GetFrameHeight()) * 0.5f)));
+        }
+
+        void RenderSavedKeyStep(const bool checking) {
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            StateBeside({Tone::Neutral, "Key saved", WithoutScheme(ReplayConnection::Server())}, UiWidgets::ButtonWidth("Connect") + gap + ImGui::GetFrameHeight());
+            ImGui::BeginDisabled(checking);
+            if (UiWidgets::Button("Connect")) {
+                ReplayConnection::Connect({});
+                StartCheck();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (UiWidgets::HoldButton("Forget", UiWidgets::Icon::Delete, kForgetHoldSeconds, "Hold to forget the key")) {
+                ReplayConnection::Forget();
+                g_setupError.clear();
+                g_setupFocus = true;
+                SaveSettings();
+            }
+        }
+
+        void RenderConnected(const ReplayRuntime::Snapshot& snapshot) {
+            const bool streaming = ReplayPublisher::Active();
+            StateBeside(PublishingState(snapshot), UiWidgets::ButtonWidth("Disconnect"));
+            ImGui::BeginDisabled(streaming);
+            if (UiWidgets::Button("Disconnect")) {
+                ReplayConnection::Disconnect();
+                SaveSettings();
+            }
+            ImGui::EndDisabled();
+            if (streaming && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) UiWidgets::Tooltip("Available once the stream has ended.");
+
+            if (snapshot.mode != ReplayRuntime::Mode::Recording || !snapshot.recordingShared || !streaming) return;
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+            ImGui::BeginDisabled(ReplayPublisher::Status() == kUpdatingPassword);
+            if (UiWidgets::Button("Change password")) ReplayRecorderPanel::OpenPasswordPrompt();
+            ImGui::EndDisabled();
         }
 
         enum class MatchState {
@@ -313,30 +277,19 @@ namespace ReplaySpectatePanel {
             }
         }
 
-        float StateColumnWidth() {
-            const float labelWidth = (std::max)({ImGui::CalcTextSize(StateLabel(MatchState::Live)).x, ImGui::CalcTextSize(StateLabel(MatchState::Stalled)).x, ImGui::CalcTextSize(StateLabel(MatchState::Starting)).x});
-            return 18.0f + labelWidth;
-        }
-
         struct Entry {
-            const ReplayStreamCatalog::Match* match;
-            MatchState state;
+            ReplayStreamCatalog::Match match;
+            MatchState state = MatchState::Starting;
         };
 
-        // Only show the current public list. Never keep rows from a stale relay
-        // connection or a failed refresh available for playback.
-        bool LiveEntries(ReplayStreamCatalog::Catalog& catalog, std::vector<Entry>& entries) {
-            ReplayStreamCatalog::Refresh();
-            catalog = ReplayStreamCatalog::GetCatalog();
-            if (!ConnectionIsCurrent(catalog, ReplayRelay::GetConfig(Role::Watch)) || !catalog.error.empty()) return false;
+        struct LiveMatches {
+            std::vector<Entry> entries;
+            std::string error;
+            // Whether the server has answered with a list.
+            bool listed = false;
+        };
 
-            for (const auto& match : catalog.matches) {
-                const MatchState state = StateOf(match);
-                if (state != MatchState::Ended) entries.push_back({&match, state});
-            }
-            std::stable_sort(entries.begin(), entries.end(), [](const Entry& left, const Entry& right) { return left.state < right.state; });
-            return true;
-        }
+        LiveMatches g_live;
 
         void ClearUnlock() {
             g_unlockId = 0;
@@ -361,55 +314,38 @@ namespace ReplaySpectatePanel {
             SaveSettings();
         }
 
-        // Shows the current server, or asks for one. Returns whether Live has a
-        // server to list.
-        bool RenderWatchServer() {
-            FinishWatchCheck();
-            const std::string server = ReplayConnection::WatchServer();
-            const float gap = ImGui::GetStyle().ItemSpacing.x;
-            const float iconWidth = ImGui::GetFrameHeight();
-            if (!server.empty() && !g_changingWatchServer) {
-                SingleLine("Server: " + server, Palette::TextMuted, 0.0f, (std::max)(1.0f, ImGui::GetContentRegionAvail().x - iconWidth - gap));
-                ImGui::SameLine();
-                if (UiWidgets::IconButton("ChangeWatchServer", UiWidgets::Icon::Edit, "Change server")) {
-                    g_changingWatchServer = true;
-                    g_watchError.clear();
-                    g_watchFocus = true;
-                }
-                return true;
-            }
+        bool HasWatchServer() {
+            return !ReplayConnection::WatchServer().empty();
+        }
 
-            UiWidgets::Notice(Tone::Warning, "Only use servers you trust", "Streams run inside your game, so a harmful server could put your PC at risk.");
+        void RenderWatchServerChoice(const ImVec2& size) {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            const float fontSize = ImGui::GetFontSize();
+            const float top = origin.y + std::floor((std::max)(0.0f, size.y - fontSize * 11.0f) * 0.42f);
+            ImGui::SetCursorScreenPos(ImVec2(origin.x, top));
+            // As short as its text, so the field can follow it.
+            UiWidgets::EmptyState("Only use servers you trust", "Matches other players stream show up here. They run inside your game, so a harmful server could put your PC at risk.", nullptr, ImVec2(size.x, 1.0f));
+
+            const float width = (std::min)(size.x, fontSize * 26.0f);
+            const ImVec2 field(origin.x + std::floor((size.x - width) * 0.5f), ImGui::GetCursorScreenPos().y + std::round(fontSize * 0.7f));
+            UiWidgets::BeginRegion(field, width);
             const bool checking = ReplayConnection::WatchCheck().pending;
-            const bool canCancel = !server.empty();
-            const float buttonWidth = UiWidgets::ButtonWidth("Connect");
-            const float fieldWidth = (std::max)(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - gap - (canCancel ? iconWidth + gap : 0.0f));
             ImGui::BeginDisabled(checking);
-            if (g_watchFocus) {
-                ImGui::SetKeyboardFocusHere();
-                g_watchFocus = false;
-            }
-            const bool entered = UiWidgets::TextField("##WatchServer", "Server address, e.g. example.com", g_watchServer, sizeof(g_watchServer), ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_EnterReturnsTrue, fieldWidth);
-            DrawServerCompletion(g_watchServer);
-            if (canCancel) {
-                ImGui::SameLine();
-                if (UiWidgets::IconButton("KeepWatchServer", UiWidgets::Icon::Close, "Keep the current server")) {
-                    g_changingWatchServer = false;
-                    g_watchError.clear();
-                }
-            }
-            ImGui::SameLine();
-            if (UiWidgets::Button("Connect", ImVec2(buttonWidth, 0.0f)) || entered) {
+            TakeFocus(g_watchFocus);
+            const FieldResult result = ServerField("##WatchServer", g_watchServer, sizeof(g_watchServer), "Connect", HasWatchServer(), width);
+            ImGui::EndDisabled();
+            if (result.confirmed) {
                 ReplayConnection::ChooseWatchServer(g_watchServer);
                 g_watchChecking = true;
                 g_watchError.clear();
             }
-            ImGui::EndDisabled();
-            if (checking)
-                UiWidgets::StatusLine(Tone::Info, "Checking server...", nullptr, true);
-            else if (!g_watchError.empty())
-                UiWidgets::StatusLine(Tone::Danger, g_watchError.c_str());
-            return false;
+            if (result.canceled) {
+                g_changingWatchServer = false;
+                g_watchError.clear();
+            }
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+            CheckStatus(checking, "Checking the server", g_watchError);
+            UiWidgets::EndRegion();
         }
 
         void Watch(const ReplayStreamCatalog::Match& match) {
@@ -422,174 +358,247 @@ namespace ReplaySpectatePanel {
             g_unlockFocus = true;
         }
 
-        void RenderUnlock(const bool canWatch) {
+        // Opens the stream whose password was accepted, and forgets one that
+        // is no longer listed.
+        void UpdateUnlock(const bool canWatch) {
             if (!g_unlockId) return;
+            if (g_live.listed && std::none_of(g_live.entries.begin(), g_live.entries.end(), [](const Entry& entry) { return entry.match.id == g_unlockId; })) {
+                ClearUnlock();
+                return;
+            }
+            const auto state = ReplayStreamCatalog::GetUnlockState();
+            if (state.id != g_unlockId || !g_unlockSubmitted || state.pending || !state.succeeded) return;
+
+            ReplayStreamCatalog::Match match;
+            if (canWatch && ReplayStreamCatalog::FindReady(g_unlockId, match)) {
+                const int id = g_unlockId;
+                ClearUnlock();
+                ReplayRuntime::RequestPlayStream(id);
+                return;
+            }
+            g_unlockSubmitted = false;
+            g_unlockError = canWatch ? "The stream changed or ended. Click it again." : "Unlocked. Click it once you are back in the lobby.";
+        }
+
+        float UnlockHeight() {
+            return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y + ImGui::GetFontSize() + std::round(ImGui::GetFontSize() * 0.8f);
+        }
+
+        // Under the locked match's row: the password, and what became of it.
+        void RenderUnlock(const Theme::Row& row, const float indent, const float width, const bool canWatch) {
             const auto state = ReplayStreamCatalog::GetUnlockState();
             const bool current = state.id == g_unlockId && g_unlockSubmitted;
-            const bool pending = state.pending;
-            if (current && !state.pending && state.succeeded) {
-                ReplayStreamCatalog::Match match;
-                if (canWatch && ReplayStreamCatalog::FindReady(g_unlockId, match)) {
-                    const int id = g_unlockId;
-                    ClearUnlock();
-                    ReplayRuntime::RequestPlayStream(id);
-                    return;
-                }
-                g_unlockSubmitted = false;
-                g_unlockError = canWatch ? "The stream changed or ended. Select it again from the live list." : "Stream unlocked. Select Watch when you return to the lobby.";
-            }
-
-            const std::string title = "Password for stream " + std::to_string(g_unlockId);
-            UiWidgets::SubHeader(title.c_str());
-            const float buttonWidth = UiWidgets::ButtonWidth("Unlock");
-            const float cancelWidth = ImGui::GetFrameHeight();
-            const float inputWidth = (std::max)(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - cancelWidth - ImGui::GetStyle().ItemSpacing.x * 2.0f);
-            ImGui::BeginDisabled(pending || !canWatch);
-            if (g_unlockFocus) {
-                ImGui::SetKeyboardFocusHere();
-                g_unlockFocus = false;
-            }
-            const bool entered = UiWidgets::TextField("##UnlockStreamPassword", "Stream password", g_unlockPassword, sizeof(g_unlockPassword), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue, inputWidth);
-            ImGui::SameLine();
-            const bool clicked = UiWidgets::Button("Unlock", ImVec2(buttonWidth, 0.0f));
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float unlockWidth = UiWidgets::ButtonWidth("Unlock");
+            const float fieldWidth = (std::min)(ImGui::GetFontSize() * 18.0f, width - indent - unlockWidth - ImGui::GetFrameHeight() - gap * 2.0f);
+            UiWidgets::BeginRegion(ImVec2(row.position.x + indent, row.position.y + Theme::RowHeight()), width - indent);
+            ImGui::BeginDisabled(state.pending || !canWatch);
+            if (!state.pending) TakeFocus(g_unlockFocus);
+            const bool entered = UiWidgets::TextField("##password", "Stream password", g_unlockPassword, sizeof(g_unlockPassword), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue, (std::max)(1.0f, fieldWidth));
+            ImGui::SameLine(0.0f, gap);
+            const bool clicked = UiWidgets::Button("Unlock", ImVec2(unlockWidth, 0.0f));
+            ImGui::EndDisabled();
             if ((clicked || entered) && g_unlockPassword[0] != '\0') {
                 ReplayStreamCatalog::Unlock(g_unlockId, g_unlockPassword);
                 SecureZeroMemory(g_unlockPassword, sizeof(g_unlockPassword));
                 g_unlockSubmitted = true;
+                g_unlockFocus = true;
                 g_unlockError.clear();
             }
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            if (UiWidgets::IconButton("CancelUnlock", UiWidgets::Icon::Close, "Cancel password entry")) ClearUnlock();
-            if (!g_unlockId) return;
-            if (pending)
-                UiWidgets::StatusLine(Tone::Info, current ? "Unlocking stream..." : "Finishing the previous unlock request...", nullptr, true);
+            ImGui::SameLine(0.0f, gap);
+            const bool canceled = UiWidgets::IconButton("cancel", UiWidgets::Icon::Close, "Leave it locked");
+            if (state.pending)
+                Theme::Status(Tone::Info, current ? "Unlocking" : "Finishing the previous password first", nullptr, true);
             else if (!g_unlockError.empty())
-                UiWidgets::Caption(g_unlockError.c_str());
+                Theme::Status(Tone::Warning, g_unlockError.c_str());
             else if (current && !state.error.empty())
-                UiWidgets::StatusLine(Tone::Danger, state.error.c_str());
+                Theme::Status(Tone::Danger, state.error.c_str());
+            UiWidgets::EndRegion();
+            if (canceled) ClearUnlock();
         }
 
-        // State | name | publisher | elapsed time or lock state | Watch.
-        void RenderMatchRow(const ReplayStreamCatalog::Match& match, const MatchState state, const bool canWatch, const float stateWidth) {
-            const float height = ImGui::GetFrameHeight();
-            const float width = ImGui::GetContentRegionAvail().x;
-            const float alpha = ImGui::GetStyle().Alpha;
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const ImVec2 maximum(origin.x + width, origin.y + height);
-            const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, maximum);
+        std::string PublisherLabel(const ReplayStreamCatalog::Match& match) {
+            const std::string name = StreamerMode::PlayerName(match.publisherName);
+            return name.empty() ? "Publisher unknown" : "by " + name;
+        }
 
-            ImDrawList* draw = ImGui::GetWindowDrawList();
-            if (hovered) draw->AddRectFilled(ImVec2(origin.x - 6.0f, origin.y - 1.0f), ImVec2(maximum.x + 6.0f, maximum.y + 1.0f), UiColor::ScaleAlpha(Palette::BoxHover, alpha), OverlayMenuTheme::Metrics::ControlRounding);
+        void MatchTooltip(const std::string& name, const ReplayStreamCatalog::Match& match, const MatchState state, const bool canWatch) {
+            const std::string publisher = StreamerMode::PlayerName(match.publisherName);
+            const ImVec4 muted = ImGui::ColorConvertU32ToFloat4(Palette::TextMuted);
+            UiWidgets::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::TextColored(muted, "Publisher: %s", publisher.empty() ? "Unknown" : publisher.c_str());
+            ImGui::TextColored(muted, "Delay: %d seconds", match.delaySeconds);
+            if (state == MatchState::Starting)
+                ImGui::TextColored(muted, "Can be watched after that delay.");
+            else if (!canWatch)
+                ImGui::TextColored(muted, "Can be watched from the lobby, while nothing is recording or playing.");
+            ImGui::PopTextWrapPos();
+            UiWidgets::EndTooltip();
+        }
 
-            const ImU32 tone = UiWidgets::ToneColor(state == MatchState::Live ? Tone::Danger : Tone::Warning);
-            const float textY = origin.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
-            DrawStatusDot(ImVec2(origin.x + 8.0f, origin.y + height * 0.5f), tone, state == MatchState::Live);
-            draw->AddText(ImVec2(origin.x + 18.0f, textY), UiColor::ScaleAlpha(tone, alpha), StateLabel(state));
+        // Portrait, champion and map or the name, who streams it, for how
+        // long, and its state. A click watches it.
+        void MatchRow(const Entry& entry, const float width, const bool canWatch, const bool first) {
+            const ReplayStreamCatalog::Match& match = entry.match;
+            const float fontSize = ImGui::GetFontSize();
+            const float portrait = Theme::RowPortraitSize();
+            const float textIndent = portrait + std::round(fontSize * 0.7f);
+            const bool available = canWatch && entry.state != MatchState::Starting;
+            const ReplayTitle title = ReplayTitle::Of(match.name);
 
-            const float watchWidth = UiWidgets::ButtonWidth("Watch");
-            const float textAreaWidth = (std::max)(1.0f, width - watchWidth - kRowGap);
-            const std::string time = match.passwordRequired ? (match.unlocked ? "Unlocked" : "Locked") : (state == MatchState::Starting ? std::string{} : ReplayUiTheme::DurationLabel(static_cast<int>(match.seconds)));
-            const float timeX = origin.x + textAreaWidth - 8.0f - ImGui::CalcTextSize(time.c_str()).x;
-            const float nameX = origin.x + stateWidth + 12.0f;
-            const float nameRight = time.empty() ? origin.x + textAreaWidth : timeX - 12.0f;
-            const std::string displayName = match.passwordRequired && !match.unlocked ? match.name + " #" + std::to_string(match.id) : match.name;
-            const std::string publisherName = StreamerMode::PlayerName(match.publisherName);
-            const std::string publisher = publisherName.empty() ? "Publisher unknown" : "by " + publisherName;
-            const float publisherWidth = (std::min)(ImGui::CalcTextSize(publisher.c_str()).x, (std::max)(1.0f, nameRight - nameX) * 0.42f);
-            const float publisherX = nameRight - publisherWidth;
-            const float titleRight = (std::max)(nameX, publisherX - kRowGap);
-            const std::string name = Ellipsized(displayName, (std::max)(1.0f, titleRight - nameX));
-            const std::string shownPublisher = Ellipsized(publisher, publisherWidth);
-            draw->PushClipRect(ImVec2(nameX, origin.y), ImVec2(titleRight, maximum.y), true);
-            draw->AddText(ImVec2(nameX, textY), UiColor::ScaleAlpha(Palette::Text, alpha), name.c_str());
-            draw->PopClipRect();
-            draw->PushClipRect(ImVec2(publisherX, origin.y), ImVec2(nameRight, maximum.y), true);
-            draw->AddText(ImVec2(publisherX, textY), UiColor::ScaleAlpha(Palette::TextMuted, alpha), shownPublisher.c_str());
-            draw->PopClipRect();
-            if (!time.empty()) draw->AddText(ImVec2(timeX, textY), UiColor::ScaleAlpha(Palette::TextMuted, alpha), time.c_str());
+            const Theme::Row row = Theme::BeginRow("##watch", ImVec2(width, Theme::RowHeight()), {.clickable = width, .enabled = available, .first = first});
+            const bool pointed = ImGui::IsItemHovered();
+            const bool explained = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled);
+            Theme::PlayablePortrait(ImVec2(row.position.x, row.position.y + std::floor((Theme::RowHeight() - portrait) * 0.5f)), portrait, title.champion, pointed, available ? 1.0f : 0.55f);
 
-            ImGui::Dummy(ImVec2(textAreaWidth, height));
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                UiWidgets::BeginTooltip();
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-                ImGui::TextUnformatted(displayName.c_str());
-                const ImVec4 muted = ImGui::ColorConvertU32ToFloat4(Palette::TextMuted);
-                ImGui::TextColored(muted, "Publisher: %s", publisherName.empty() ? "Unknown" : publisherName.c_str());
-                ImGui::TextColored(muted, "Delay: %d seconds", match.delaySeconds);
-                ImGui::PopTextWrapPos();
-                UiWidgets::EndTooltip();
+            const float middle = row.position.y + std::floor((Theme::RowHeight() - fontSize) * 0.5f);
+            const float stateWidth = Theme::DotIndent() + (std::max)({Theme::TextWidth(StateLabel(MatchState::Live)), Theme::TextWidth(StateLabel(MatchState::Stalled)), Theme::TextWidth(StateLabel(MatchState::Starting))});
+            const float stateX = row.position.x + width - stateWidth;
+            const Tone tone = entry.state == MatchState::Live ? Tone::Danger : (entry.state == MatchState::Stalled ? Tone::Warning : Tone::Neutral);
+            Theme::Dot(ImVec2(stateX + std::round(fontSize * 0.42f), middle + std::round(fontSize * 0.55f)), tone, entry.state == MatchState::Live);
+            Theme::TextLine(ImVec2(stateX + Theme::DotIndent(), middle), row.position.x + width + 1.0f, StateLabel(entry.state), {available ? Palette::Text : Palette::TextMuted});
+
+            const float timeRight = stateX - std::round(fontSize * 1.4f);
+            const float timeWidth = Theme::TextWidth("0:00:00");
+            if (entry.state != MatchState::Starting) {
+                const std::string time = Theme::DurationLabel(static_cast<int>(match.seconds));
+                Theme::TextLine(ImVec2(std::floor(timeRight - Theme::TextWidth(time.c_str())), middle), timeRight + 1.0f, time.c_str(), {Palette::TextMuted});
             }
 
-            ImGui::SameLine(0.0f, kRowGap);
-            const bool available = state != MatchState::Starting && canWatch;
-            ImGui::BeginDisabled(!available);
-            if (UiWidgets::Button("Watch", ImVec2(watchWidth, 0.0f))) Watch(match);
-            ImGui::EndDisabled();
-            if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) {
-                if (state == MatchState::Starting)
-                    UiWidgets::Tooltip(("Available after the stream's " + std::to_string(match.delaySeconds) + "-second delay.").c_str());
-                else
-                    UiWidgets::Tooltip("Available in the lobby while nothing is recording or playing.");
-            }
+            std::string detail = title.champion.empty() ? std::string{} : title.name + "  \xC2\xB7  ";
+            detail += PublisherLabel(match);
+            if (match.passwordRequired) detail += match.unlocked ? "  \xC2\xB7  Unlocked" : "  \xC2\xB7  #" + std::to_string(match.id) + ", needs a password";
+            const float textX = row.position.x + textIndent;
+            const float textRight = timeRight - timeWidth - std::round(fontSize * 1.4f);
+            const float headingY = row.position.y + std::floor((Theme::RowHeight() - Theme::StateHeight()) * 0.5f);
+            Theme::TextLine(ImVec2(textX, headingY), textRight, (title.champion.empty() ? title.name : title.champion).c_str(), {available ? Palette::Text : Palette::TextMuted, true});
+            Theme::TextLine(ImVec2(textX, headingY + fontSize + 3.0f), textRight, detail.c_str(), {Palette::TextMuted, false, true});
+
+            const bool unlocking = g_unlockId == match.id;
+            if (unlocking)
+                RenderUnlock(row, textIndent, width, canWatch);
+            else if (explained)
+                MatchTooltip(title.Line(), match, entry.state, canWatch);
+            Theme::EndRow(row, unlocking ? UnlockHeight() : 0.0f);
+            if (row.pressed) Watch(match);
         }
     } // namespace
 
-    void RenderConnection(const ReplayRuntime::Snapshot& snapshot) {
-        UiWidgets::SectionHeader("Live streaming", "Watch under Live, or connect a publisher key to stream your matches.");
+    void RenderPublishing(const ReplayRuntime::Snapshot& snapshot) {
+        FinishCheck();
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const ImVec2 spacing = style.ItemSpacing;
+        UiWidgets::BeginRings("Live streaming", "With a publisher key, others can watch your match while you play it. To watch others, open Live above the list.");
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, spacing);
+        ImGui::Dummy(ImVec2(0.0f, 1.0f));
 
         if (!g_setupOpen && !ReplayConnection::Connected() && !ReplayConnection::HasSavedKey()) {
-            if (UiWidgets::Button("Publisher setup")) {
+            if (UiWidgets::Button("Set up streaming")) {
                 g_setupOpen = true;
                 g_setupFocus = true;
             }
+        } else {
+            g_setupOpen = true;
+            const bool checking = ReplayConnection::Check().pending;
+            const SetupStep step = CurrentStep();
+            if (step == SetupStep::Connected) {
+                RenderConnected(snapshot);
+            } else if (step == SetupStep::SavedKey) {
+                RenderSavedKeyStep(checking);
+            } else {
+                ImGui::BeginDisabled(checking);
+                TakeFocus(g_setupFocus);
+                if (step == SetupStep::Server)
+                    RenderServerStep();
+                else
+                    RenderKeyStep();
+                ImGui::EndDisabled();
+            }
+            if (step != SetupStep::Connected) {
+                ImGui::Dummy(ImVec2(0.0f, 0.0f));
+                CheckStatus(checking, step == SetupStep::Server ? "Checking the server" : "Connecting", g_setupError);
+            }
+        }
+        ImGui::PopStyleVar();
+        UiWidgets::EndRings();
+    }
+
+    int RefreshLiveMatches() {
+        ReplayStreamCatalog::Refresh();
+        ReplayStreamCatalog::Catalog catalog = ReplayStreamCatalog::GetCatalog();
+        g_live.entries.clear();
+        g_live.error.clear();
+        // Never show rows of another server, or of a refresh that failed.
+        const bool answered = catalog.relay == ReplayRelay::GetConfig(Role::Watch) && (catalog.updatedAt || !catalog.error.empty());
+        g_live.listed = answered && catalog.error.empty();
+        if (answered) g_live.error = std::move(catalog.error);
+        if (!g_live.listed) return -1;
+
+        for (ReplayStreamCatalog::Match& match : catalog.matches) {
+            const MatchState state = StateOf(match);
+            if (state != MatchState::Ended) g_live.entries.push_back({std::move(match), state});
+        }
+        std::stable_sort(g_live.entries.begin(), g_live.entries.end(), [](const Entry& left, const Entry& right) { return left.state < right.state; });
+        return static_cast<int>(g_live.entries.size());
+    }
+
+    std::string WatchServerLabel() {
+        return g_changingWatchServer ? std::string{} : WithoutScheme(ReplayConnection::WatchServer());
+    }
+
+    void ChangeWatchServer() {
+        g_changingWatchServer = true;
+        g_watchError.clear();
+        g_watchFocus = true;
+    }
+
+    void RenderLiveMatches(const ReplayRuntime::Snapshot& snapshot, char* search, const std::size_t searchSize, const ImVec2& size) {
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        FinishWatchCheck();
+        if (!HasWatchServer() || g_changingWatchServer) {
+            RenderWatchServerChoice(size);
             return;
         }
-
-        g_setupOpen = true;
-        RenderPublisherRow(StreamStatus(snapshot), ReplayPublisher::Active());
-    }
-
-    int LiveMatchCount() {
-        ReplayStreamCatalog::Catalog catalog;
-        std::vector<Entry> entries;
-        return LiveEntries(catalog, entries) ? static_cast<int>(entries.size()) : -1;
-    }
-
-    void RenderLiveMatches(const ReplayRuntime::Snapshot& snapshot, const char* search) {
-        if (!snapshot.streamMessage.empty()) UiWidgets::Caption(snapshot.streamMessage.c_str());
-        if (!RenderWatchServer()) return;
 
         const bool canWatch = snapshot.mode == ReplayRuntime::Mode::Idle && !snapshot.liveMatch;
-        RenderUnlock(canWatch);
-        ReplayStreamCatalog::Catalog catalog;
-        std::vector<Entry> entries;
-        if (!LiveEntries(catalog, entries)) {
-            if (catalog.error.empty())
-                UiWidgets::StatusLine(Tone::Info, "Loading live matches...", nullptr, true);
-            else
-                UiWidgets::Notice(Tone::Warning, "Live matches unavailable", catalog.error.c_str());
+        UpdateUnlock(canWatch);
+
+        // Why the last stream ended or did not start.
+        if (!snapshot.streamMessage.empty()) Theme::Status(Tone::Neutral, snapshot.streamMessage.c_str());
+        const ImVec2 room(size.x, (std::max)(1.0f, size.y - (ImGui::GetCursorScreenPos().y - origin.y)));
+        if (!g_live.error.empty()) {
+            if (UiWidgets::EmptyState("Live matches can't be loaded", g_live.error.c_str(), "Try again", room)) ReplayStreamCatalog::Restart();
             return;
         }
-        if (entries.empty()) {
-            UiWidgets::Notice(Tone::Neutral, "No live matches", "Streamed matches show up here.");
+        if (!g_live.listed) {
+            UiWidgets::EmptyState("Loading live matches", nullptr, nullptr, room);
+            return;
+        }
+        if (g_live.entries.empty()) {
+            UiWidgets::EmptyState("No live matches", "Matches other players stream show up here.", nullptr, room);
             return;
         }
 
-        const float stateWidth = StateColumnWidth();
-        int shown = 0;
-
-        UiWidgets::BeginCard("LiveMatches", ImVec2(0.0f, (std::max)(1.0f, ImGui::GetContentRegionAvail().y)));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kRowGap, kRowGap));
-        for (const Entry& entry : entries) {
-            if (!ReplayUiTheme::MatchesSearch(entry.match->name, search) && !ReplayUiTheme::MatchesSearch(entry.match->publisherName, search)) continue;
-            ImGui::PushID(entry.match->id);
-            RenderMatchRow(*entry.match, entry.state, canWatch, stateWidth);
-            ImGui::PopID();
-            ++shown;
+        const auto found = [&](const Entry& entry) { return Theme::MatchesSearch(entry.match.name, search) || Theme::MatchesSearch(ReplayTitle::Of(entry.match.name).Subject(), search) || Theme::MatchesSearch(StreamerMode::PlayerName(entry.match.publisherName), search); };
+        const auto shown = std::count_if(g_live.entries.begin(), g_live.entries.end(), found);
+        if (shown == 0) {
+            if (UiWidgets::EmptyState("No live match with that name", nullptr, "Clear search", room)) std::fill_n(search, searchSize, '\0');
+            return;
         }
-        if (shown == 0) UiWidgets::Caption("No live match matches the search.");
-        ImGui::PopStyleVar();
-        UiWidgets::EndCard();
+
+        if (Theme::BeginList("##live", room)) {
+            const float width = Theme::ListWidth(static_cast<float>(shown) * Theme::RowHeight() + (g_unlockId ? UnlockHeight() : 0.0f));
+            bool first = true;
+            for (const Entry& entry : g_live.entries) {
+                if (!found(entry)) continue;
+                ImGui::PushID(entry.match.id);
+                MatchRow(entry, width, canWatch, first);
+                ImGui::PopID();
+                first = false;
+            }
+        }
+        Theme::EndList();
     }
 } // namespace ReplaySpectatePanel

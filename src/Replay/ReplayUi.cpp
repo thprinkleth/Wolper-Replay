@@ -2,10 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 
 #include "ext/imgui/imgui.h"
-#include "src/Game/GameContext.h"
-#include "src/Overlay/OverlayMenuTheme.h"
 #include "src/Overlay/UiWidgets.h"
 #include "src/Replay/ReplayRuntime.h"
 #include "src/Replay/ReplayState.h"
@@ -16,90 +15,53 @@
 #include "src/Replay/Ui/ReplaySpectatePanel.h"
 #include "src/Replay/Ui/ReplaySpectatorKeys.h"
 #include "src/Replay/Ui/ReplayStatusPanel.h"
-#include "src/Replay/Ui/ReplayUiTheme.h"
 #include "src/Runtime/ProductUiSupport.h"
 
 namespace {
-    constexpr float kColumnGap = 0.0f;
-    constexpr float kColumnAnimationPadding = 8.0f;
-    constexpr float kLeftColumnShare = 0.46f;
-
-    struct TabState {
-        bool catalogRequested = false;
-        float bottomBlockHeight = 96.0f;
+    enum View {
+        ReplaysView,
+        KeysView,
     };
 
-    TabState g_tab;
+    bool g_catalogRequested = false;
+    int g_view = ReplaysView;
 
-    bool BeginWorkspaceColumn(const char* id, const ImVec2 size, const ImGuiWindowFlags flags) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kColumnAnimationPadding, 0.0f));
-        UiWidgets::PrepareSmoothScroll(id);
-        const bool visible = ImGui::BeginChild(id, size, ImGuiChildFlags_AlwaysUseWindowPadding, flags);
-        UiWidgets::FinishSmoothScroll();
-        ImGui::PopStyleVar();
-        return visible;
-    }
+    // The list, with recording, watching and streaming beside it. True when a
+    // replay was opened.
+    bool RenderReplays(const ReplayRuntime::Snapshot& snapshot) {
+        const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const bool beside = grid.columns > 1;
+        const float listWidth = beside ? grid.Span(grid.columns - 1) : width;
+        const float room = UiWidgets::PageRoom();
 
-    // Live streaming keys above the status card, measured so the block can sit
-    // at the bottom of the column.
-    void RenderMeasuredBottomBlock(const ReplayRuntime::Snapshot& snapshot) {
-        const float start = ImGui::GetCursorPosY();
-        ReplaySpectatePanel::RenderConnection(snapshot);
-        ReplayStatusPanel::RenderCard(snapshot);
-        const float measuredHeight = ImGui::GetCursorPosY() - start;
-        if (measuredHeight > 0.0f) g_tab.bottomBlockHeight = measuredHeight;
-    }
-
-    void RenderBottomAnchoredBlock(const ReplayRuntime::Snapshot& snapshot) {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float afterSettings = ImGui::GetCursorPosY() + style.ItemSpacing.y;
-        const float bottomAligned = ImGui::GetWindowContentRegionMax().y - g_tab.bottomBlockHeight;
-        ImGui::SetCursorPosY((std::max)(afterSettings, bottomAligned));
-
-        RenderMeasuredBottomBlock(snapshot);
-    }
-
-    void RenderOutOfGameReferenceAndBottomBlock(const ReplayRuntime::Snapshot& snapshot) {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float availableHeight = ImGui::GetContentRegionAvail().y;
-        const float bottomReserve = (std::max)(g_tab.bottomBlockHeight, ImGui::GetFrameHeight() * 3.0f);
-        const float referenceHeight = (std::max)(1.0f, availableHeight - bottomReserve - style.ItemSpacing.y);
-
-        if (UiWidgets::BeginCard("ReplaySpectatorReference", ImVec2(0.0f, referenceHeight))) {
-            ReplaySpectatorKeys::Render();
+        bool opened = false;
+        float bottom = origin.y;
+        if (!UiWidgets::ReadingForSearch()) {
+            UiWidgets::BeginRegion(origin, listWidth);
+            opened = ReplayLibraryPanel::Render(snapshot, grid.column, room);
+            bottom = UiWidgets::EndRegion();
         }
-        UiWidgets::EndCard();
 
-        RenderMeasuredBottomBlock(snapshot);
+        UiWidgets::BeginRegion(beside ? ImVec2(origin.x + listWidth + grid.gap, origin.y) : ImVec2(origin.x, bottom + grid.gap), beside ? grid.column : width);
+        ReplayRecorderPanel::RenderRecording(snapshot);
+        ReplayRecorderPanel::RenderWatching();
+        ReplaySpectatePanel::RenderPublishing(snapshot);
+        ReplayRecorderPanel::RenderPasswordPrompt(snapshot);
+        bottom = (std::max)(origin.y + room, UiWidgets::EndRegion());
+        ImGui::Dummy(ImVec2(width, bottom - origin.y));
+        return opened;
     }
 
-    bool RenderRecordingWorkspace(const ReplayRuntime::Snapshot& snapshot) {
-        const float availableWidth = ImGui::GetContentRegionAvail().x;
-        // Leave room for the menu's trailing spacer and the gap after EndChild.
-        const float bottomReserve = OverlayMenuTheme::Metrics::PageBottomSpacing + ImGui::GetStyle().ItemSpacing.y;
-        const float columnHeight = (std::max)(1.0f, ImGui::GetContentRegionAvail().y - bottomReserve);
-        const float usableWidth = (availableWidth > kColumnGap) ? availableWidth - kColumnGap : availableWidth;
-        const float leftWidth = usableWidth * kLeftColumnShare;
-
-        if (BeginWorkspaceColumn("ReplayLeftColumn", ImVec2(leftWidth, columnHeight), ImGuiWindowFlags_NoBackground)) {
-            ReplayRecorderPanel::RenderSettings();
-            if (GameContext::isInGame.load(std::memory_order_acquire)) {
-                ReplaySpectatorKeys::Render();
-                RenderBottomAnchoredBlock(snapshot);
-            } else {
-                RenderOutOfGameReferenceAndBottomBlock(snapshot);
-            }
-        }
-        ImGui::EndChild();
-
-        ImGui::SameLine(0.0f, kColumnGap);
-        bool closeMenu = false;
-        if (BeginWorkspaceColumn("ReplayRightColumn", ImVec2(0.0f, columnHeight), ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-            ReplayRecorderPanel::RenderNextRecording(snapshot);
-            closeMenu = ReplayLibraryPanel::Render(snapshot, 0.0f);
-        }
-        ImGui::EndChild();
-        return closeMenu;
+    void RenderKeys() {
+        UiWidgets::BeginGroups();
+        UiWidgets::BeginRings("Replay");
+        ReplaySpectatorKeys::RenderRecordKey();
+        ReplaySpectatorKeys::RenderPlayerKeys();
+        UiWidgets::EndRings();
+        ReplaySpectatorKeys::RenderCameraKeys();
+        UiWidgets::EndGroups();
     }
 } // namespace
 
@@ -109,22 +71,28 @@ namespace ReplayUi {
         ProductUiSupport::ImGuiHostContext host(context, accent, allocate, free, userData);
         ImGui::PushID("Replay");
 
-        if (!g_tab.catalogRequested) {
-            g_tab.catalogRequested = true;
+        if (!g_catalogRequested) {
+            g_catalogRequested = true;
             ReplayCatalog::Refresh();
         }
         const ReplayRuntime::Snapshot snapshot = ReplayRuntime::GetSnapshot();
-        UiWidgets::PageHeader("Replay", "Record matches and watch them again.");
 
         bool closeMenu = false;
         if (snapshot.mode == ReplayRuntime::Mode::Playback) {
+            // The keys stand on the page of the replay being watched.
+            UiWidgets::PageHeader("Replay");
             ReplayPlaybackPanel::RenderPage(snapshot);
         } else {
-            closeMenu = RenderRecordingWorkspace(snapshot);
+            static constexpr const char* kViews[] = {"Replays", "Keys"};
+            UiWidgets::PageHeader("Replay", kViews, static_cast<int>(std::size(kViews)), &g_view);
+            if (g_view == KeysView)
+                RenderKeys();
+            else
+                closeMenu = RenderReplays(snapshot);
         }
 
         ImGui::PopID();
-        return ProductExtension::Rendered | (closeMenu ? ProductExtension::CloseMenu : 0);
+        return ProductUiSupport::RebindResult() | (closeMenu ? ProductExtension::CloseMenu : 0u);
     }
 
     void __cdecl RenderOverlay(ImGuiContext* context, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* userData, bool) {

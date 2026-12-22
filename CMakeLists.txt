@@ -68,6 +68,7 @@ set(WOLPER_REPLAY_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Runtime/ReplaySoundCheck.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/ReplayUi.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Ui/ReplayUiTheme.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Ui/ReplayTitle.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Ui/ReplayStatusPanel.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Ui/ReplayRecorderPanel.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/Ui/ReplayPlaybackPanel.cpp"
