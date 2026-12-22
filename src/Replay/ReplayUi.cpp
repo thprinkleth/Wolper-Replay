@@ -152,11 +152,12 @@ namespace ReplayUi {
         ProductUiSupport::ImGuiHostContext host(context, accent, allocate, free, userData);
         ImGui::PushID("ReplayBinds");
 
-        UiWidgets::BeginSection("Replay");
-        UiWidgets::KeybindRow("Start or stop recording", "ReplayRecord", ReplayProduct::state.recordKey);
-        UiWidgets::KeybindRow("Start or end a clip", "ReplayClip", ReplayProduct::state.clipKey);
-        UiWidgets::KeybindRow("Save the last 30 seconds as a clip", "ReplayRecentClip", ReplayProduct::state.recentClipKey);
-        UiWidgets::EndSection();
+        UiWidgets::BeginRings("Replay");
+        UiWidgets::RingKey("ReplayRecord", "Start or stop recording", ReplayProduct::state.recordKey);
+        UiWidgets::RingKey("ReplayClip", "Start or end a clip", ReplayProduct::state.clipKey);
+        UiWidgets::RingKey("ReplayRecentClip", "Save the last 30 seconds as a clip", ReplayProduct::state.recentClipKey);
+        UiWidgets::RingKey("ReplayQuickControls", "Player menu", ReplayProduct::state.quickControlsKey, "Opens the player picker over the game.");
+        UiWidgets::EndRings();
 
         ImGui::PopID();
         return ProductUiSupport::RebindResult();
