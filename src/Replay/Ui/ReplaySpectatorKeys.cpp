@@ -1,73 +1,108 @@
 #include "src/Replay/Ui/ReplaySpectatorKeys.h"
 
-#include <cmath>
+#include <algorithm>
+#include <cstddef>
 #include <span>
 
 #include "ext/imgui/imgui.h"
 #include "src/Overlay/OverlayMenuTheme.h"
+#include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
-#include "src/Replay/ReplayState.h"
-#include "src/Replay/Ui/ReplayUiTheme.h"
 
 namespace ReplaySpectatorKeys {
     namespace {
-        namespace Palette = OverlayMenuTheme::Palette;
-        namespace Theme = ReplayUiTheme;
-
-        struct CameraKey {
+        struct SpectatorKeybind {
             const char* action;
             const char* key;
         };
 
-        // A key that can only be read, as large as a RingKey's so that both
-        // line up in one group of columns.
-        void FixedKey(const CameraKey& binding) {
-            constexpr float kEdge = 3.0f;
-            const float fontSize = ImGui::GetFontSize();
-            const ImVec2 cap(std::round(fontSize * 6.2f), ImGui::GetFrameHeight());
-            const float height = cap.y + std::round(fontSize * 0.4f);
-            const ImVec2 row = ImGui::GetCursorScreenPos();
-            const ImVec2 origin(row.x, row.y + std::floor((height - cap.y) * 0.5f));
-            const float width = ImGui::GetContentRegionAvail().x;
-            constexpr float rounding = OverlayMenuTheme::Metrics::ControlRounding;
+        void ReferenceKeybindRow(const SpectatorKeybind& binding) {
+            constexpr float kKeyHorizontalPadding = 7.0f;
+            constexpr float kKeyRounding = 4.0f;
 
+            const ImVec2 rowStart = ImGui::GetCursorScreenPos();
+            const ImVec2 keyTextSize = ImGui::CalcTextSize(binding.key);
+            const float keyHeight = ImGui::GetTextLineHeight();
+            const ImVec2 keySize(keyTextSize.x + kKeyHorizontalPadding * 2.0f, keyHeight);
+            const float keyX = rowStart.x + (std::max)(0.0f, ImGui::GetContentRegionAvail().x - keySize.x);
+            const ImVec2 keyMinimum(keyX, rowStart.y);
+            const ImVec2 keyMaximum(keyX + keySize.x, rowStart.y + keySize.y);
+
+            // A small keycap: a face over a darker lower edge, like the
+            // keycaps on the Keybinds page.
             ImDrawList* const draw = ImGui::GetWindowDrawList();
-            draw->AddRectFilled(ImVec2(origin.x, origin.y + kEdge), ImVec2(origin.x + cap.x, origin.y + cap.y), Theme::Faded(Palette::KeyEdge), rounding);
-            draw->AddRectFilled(origin, ImVec2(origin.x + cap.x, origin.y + cap.y - kEdge), Theme::Faded(Palette::Fill), rounding);
-            const float textY = origin.y + std::floor((cap.y - kEdge - fontSize) * 0.5f);
-            const float keyWidth = Theme::TextWidth(binding.key, {Palette::Text, true});
-            Theme::TextLine(ImVec2(std::floor(origin.x + (cap.x - keyWidth) * 0.5f), textY), origin.x + cap.x, binding.key, {Palette::Text, true});
-            Theme::TextLine(ImVec2(origin.x + cap.x + std::round(fontSize * 0.8f), textY), row.x + width, binding.action);
-            ImGui::Dummy(ImVec2(width, height));
+            const float alpha = ImGui::GetStyle().Alpha;
+            draw->AddRectFilled(ImVec2(keyMinimum.x, keyMinimum.y + 2.0f), ImVec2(keyMaximum.x, keyMaximum.y + 2.0f), UiColor::ScaleAlpha(OverlayMenuTheme::Palette::KeyEdge, alpha), kKeyRounding);
+            draw->AddRectFilled(keyMinimum, keyMaximum, UiColor::ScaleAlpha(OverlayMenuTheme::Palette::Fill, alpha), kKeyRounding);
+            draw->AddText(OverlayMenuTheme::StrongFont(), ImGui::GetFontSize(), ImVec2(keyMinimum.x + kKeyHorizontalPadding, keyMinimum.y + (keyHeight - keyTextSize.y) * 0.5f), UiColor::ScaleAlpha(OverlayMenuTheme::Palette::Text, alpha), binding.key);
+
+            ImGui::TextUnformatted(binding.action);
         }
 
-        void Group(const char* title, const std::span<const CameraKey> bindings, const char* info = nullptr) {
-            UiWidgets::BeginRings(title, info);
-            for (const CameraKey& binding : bindings)
-                FixedKey(binding);
-            UiWidgets::EndRings();
+        struct Group {
+            const char* title;
+            std::span<const SpectatorKeybind> bindings;
+        };
+
+        void RenderGroups(std::span<const Group> groups) {
+            for (std::size_t index = 0; index < groups.size(); ++index) {
+                if (index > 0) ImGui::Spacing();
+                UiWidgets::SubHeader(groups[index].title);
+                for (const SpectatorKeybind& binding : groups[index].bindings) {
+                    ReferenceKeybindRow(binding);
+                }
+            }
         }
     } // namespace
 
-    void RenderPlayerKeys() {
-        UiWidgets::RingKey("ReplayQuickControls", "Player menu", ReplayProduct::state.quickControlsKey, "Opens the players and controls over the game.");
-        UiWidgets::RingKey("ReplayClipKey", "Start or end a clip", ReplayProduct::state.clipKey);
-        UiWidgets::RingKey("ReplayRecentClipKey", "Save the last 30 seconds", ReplayProduct::state.recentClipKey, "Saves them as a clip.");
-    }
+    void Render() {
+        constexpr SpectatorKeybind kCameraBindings[] = {
+            {"Outlines", "O"}, {"Fly up", "E"}, {"Fly down", "Q"}, {"Fly fast", "Shift"}, {"Third-person", "C"}, {"HUD", "P"},
+        };
+        constexpr SpectatorKeybind kHudPanelBindings[] = {
+            {"Skills", "F1"},
+            {"Items", "F2"},
+            {"Cards", "F3"},
+        };
+        constexpr SpectatorKeybind kViewpointBindings[] = {
+            {"Set viewpoint", "Shift+6-9"},
+            {"Go to viewpoint", "6-9"},
+        };
+        constexpr SpectatorKeybind kAllPanelBindings[] = {
+            {"Items", "F6"},
+            {"Cards", "F7"},
+            {"KDA", "F8"},
+            {"Close Panels", "F5"},
+        };
+        constexpr SpectatorKeybind kAllStatBindings[] = {
+            {"Net worth", "1"}, {"Damage", "2"}, {"Shielding", "3"}, {"Healing", "4"}, {"Objective", "5"}, {"Close stats", "0"},
+        };
 
-    void RenderRecordKey() {
-        UiWidgets::RingKey("ReplayRecordKey", "Start or stop recording", ReplayProduct::state.recordKey);
-    }
+        const Group groups[] = {
+            {"Camera", kCameraBindings}, {"HUD panels", kHudPanelBindings}, {"Viewpoints", kViewpointBindings}, {"Panels for everyone", kAllPanelBindings}, {"Stats for everyone", kAllStatBindings},
+        };
+        // Groups per column for one, two and four columns.
+        constexpr std::size_t kOneColumn[] = {5};
+        constexpr std::size_t kTwoColumns[] = {3, 2};
+        constexpr std::size_t kFourColumns[] = {1, 2, 1, 1};
 
-    void RenderCameraKeys() {
-        static constexpr CameraKey kCamera[] = {{"Outlines", "O"}, {"Fly up", "E"}, {"Fly down", "Q"}, {"Fly fast", "Shift"}, {"Third-person", "C"}, {"HUD", "P"}, {"Set a viewpoint", "Shift+6-9"}, {"Go to a viewpoint", "6-9"}};
-        static constexpr CameraKey kHudPanels[] = {{"Skills", "F1"}, {"Items", "F2"}, {"Cards", "F3"}};
-        static constexpr CameraKey kAllPanels[] = {{"Items", "F6"}, {"Cards", "F7"}, {"KDA", "F8"}, {"Close panels", "F5"}};
-        static constexpr CameraKey kAllStats[] = {{"Net worth", "1"}, {"Damage", "2"}, {"Shielding", "3"}, {"Healing", "4"}, {"Objective", "5"}, {"Close stats", "0"}};
+        UiWidgets::SectionHeader("Spectator camera keys");
 
-        Group("Camera", kCamera, "The game's own keys while a replay plays. They can't be changed here.");
-        Group("HUD panels", kHudPanels);
-        Group("Panels for everyone", kAllPanels);
-        Group("Stats for everyone", kAllStats);
+        const float width = ImGui::GetContentRegionAvail().x;
+        const std::span<const std::size_t> layout = width >= 760.0f ? std::span<const std::size_t>(kFourColumns) : width >= 400.0f ? std::span<const std::size_t>(kTwoColumns) : std::span<const std::size_t>(kOneColumn);
+        constexpr ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV;
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, 3.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(style.CellPadding.x + 2.0f, 3.0f));
+        if (ImGui::BeginTable("PaladinsSpectatorKeybinds", static_cast<int>(layout.size()), flags)) {
+            std::size_t first = 0;
+            for (const std::size_t count : layout) {
+                ImGui::TableNextColumn();
+                RenderGroups(std::span<const Group>(groups).subspan(first, count));
+                first += count;
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar(2);
     }
 } // namespace ReplaySpectatorKeys
