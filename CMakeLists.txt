@@ -1,3 +1,8 @@
+# No longer maintained, so it is built only when selected by name.
+if(NOT WOLPER_PRODUCT STREQUAL "REPLAY")
+    return()
+endif()
+
 set(WOLPER_REPLAY_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/ReplayProductExtension.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/replay/src/Replay/ReplaySettings.cpp"
